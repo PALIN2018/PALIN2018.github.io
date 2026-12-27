@@ -26,7 +26,22 @@ import json
 import os
 import random
 import sys
+import time
 from datetime import datetime
+
+# The workflow captures stdout through a pipe, which block-buffers it;
+# without this, no progress is visible in the Actions log until exit.
+sys.stdout.reconfigure(line_buffering=True)
+
+
+def _captcha_fail_fast(self, url):
+    # scholarly's default captcha handler opens a webdriver and waits up to
+    # a week for a human to solve it. In CI nobody is watching, so fail this
+    # attempt immediately and let the caller try the next proxy instead.
+    raise RuntimeError(f"captcha encountered at {url}")
+
+
+ProxyGenerator._handle_captcha2 = _captcha_fail_fast
 
 SCHOLAR_ID = os.environ['GOOGLE_SCHOLAR_ID']
 PROFILE_URL = f"https://scholar.google.com/citations?user={SCHOLAR_ID}&hl=en"
@@ -44,7 +59,7 @@ PROXY_LIST_TEXT_URL = (
 # Pre-check this many candidates in parallel, then try at most this many
 # that passed, sequentially, for the full scholarly fetch.
 MAX_PRECHECK = 120
-MAX_FETCH_ATTEMPTS = 10
+MAX_FETCH_ATTEMPTS = 6
 PRECHECK_WORKERS = 12
 
 HEADERS = {
@@ -146,7 +161,10 @@ def fetch_author_with_fallbacks():
         raise RuntimeError("没有代理能通过 Scholar 预检")
 
     last_error = None
+    deadline = time.monotonic() + 25 * 60
     for attempt, proxy in enumerate(passed[:MAX_FETCH_ATTEMPTS], 1):
+        if time.monotonic() > deadline:
+            raise RuntimeError("代理抓取超过 25 分钟预算, 放弃本轮")
         print(f"第 {attempt} 个通过预检的代理 {proxy}, 开始抓取...")
         try:
             return fetch_author(proxy)
